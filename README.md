@@ -112,6 +112,44 @@ In more detail:
 4. **Send** (`kb.rs`): one 520-byte HID feature report per frame on the vendor interface
    (usage page 0xFF00, report id 6).
 
+### Screen capture
+
+kbsync uses **DXGI Desktop Duplication**, the Windows API screen recorders and remote-desktop
+tools use (`capture.rs`):
+
+1. **Setup (once):** find the monitor on its graphics adapter, create a Direct3D 11 device on
+   that same adapter, and call `DuplicateOutput` — Windows then shares its composed desktop image
+   with us, on the GPU.
+2. **Each tick (~30/s):** `AcquireNextFrame` with a 0 ms timeout, so it never waits.
+   - nothing changed → Windows says so at once and the tick does no capture work;
+   - only the mouse moved (`LastPresentTime == 0`) → skipped too;
+   - something changed → we get the frame as a texture that stays in GPU memory.
+3. **Shrink on the GPU:** copy the frame into a texture with a mip chain and call
+   `GenerateMips`; the GPU halves the image repeatedly, averaging 2x2 blocks
+   (1920x1080 → 960x540 → … → **60x33**). We stop at the smallest level that still gives every
+   key cell a few pixels.
+4. **Read back only that level:** copy it into a CPU-readable staging texture, read ~8 KB,
+   release the frame.
+5. **CPU:** average the 60x33 image into the 16x6 key grid, then colour touch-ups and the USB send.
+
+Why this way:
+
+| method | cost per frame |
+|---|---|
+| **Desktop Duplication + GPU mip downscale (kbsync)** | ~1–2 ms, and only for frames where something changed |
+| classic screenshot (GDI `BitBlt`) | the full ~8 MB frame through the CPU, every time — far slower |
+| Desktop Duplication with full-size readback | still ~8 MB from GPU to CPU per frame |
+
+Interruptions and limits:
+
+- **UAC prompts, lock screen, resolution changes, some fullscreen switches** revoke access;
+  kbsync re-opens duplication and keeps re-sending the last colours meanwhile, so the keys
+  don't go dark.
+- **DRM-protected video** (e.g. Netflix in some browsers) is handed over as black by Windows,
+  so the keys go dark for that area.
+- **One monitor at a time** — choose it with `monitor` in `kbsync.ini` (0 is normally the main one).
+- **The mouse pointer isn't included**; Windows delivers it separately and kbsync ignores it.
+
 ### Keyboard protocol (wired, `258A:010C`)
 
 Reverse-engineered from Cosmic Byte's browser configurator (Orbit, WebHID) and verified on the
