@@ -1,22 +1,97 @@
 # kbsync
 
 Mirrors your screen onto the per-key RGB of a **Cosmic Byte Phantom TKL** keyboard, from a
-Windows tray icon. Written in Rust against raw Win32 / DXGI / HID — no runtime, no framework,
-one ~360 KB exe.
+Windows tray icon — your keyboard becomes a tiny 16x6-pixel copy of your monitor. Written in
+Rust against raw Win32 / DXGI / HID: no runtime, no framework, one ~360 KB exe, ~1 % of one
+CPU core.
+
+```
+screen ──(GPU: shrink to ~60×33)──▶ CPU: 16×6 grid + colour touch-ups ──(USB)──▶ keyboard chip ──▶ LEDs
+```
+
+## Requirements
+
+- Windows 10 or 11
+- A Cosmic Byte **Phantom TKL** connected with its **USB cable** (Bluetooth can't control the
+  lighting; the 2.4 GHz dongle isn't supported yet)
+- [Git](https://git-scm.com/download/win) and the Rust toolchain (below)
+
+## Build and install from source
+
+**1. Install Rust** (once). Either toolchain works:
+
+- *No Visual Studio needed* (GNU toolchain, ~300 MB): download `rustup-init.exe` from
+  [rustup.rs](https://rustup.rs) and run
+  ```powershell
+  .\rustup-init.exe -y --default-host x86_64-pc-windows-gnu
+  ```
+- *Or* the default MSVC toolchain, if you already have the Visual Studio C++ Build Tools:
+  ```powershell
+  winget install Rustlang.Rustup
+  ```
+
+Open a new terminal afterwards so `cargo` is on your PATH.
+
+**2. Get the code and build it**
+
+```powershell
+git clone https://github.com/wizardamxn/kbsync.git
+cd kbsync
+cargo build --release
+```
+
+The exe lands in `target\release\kbsync.exe`.
+
+**3. Install and start it**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+This copies the exe to `%LOCALAPPDATA%\Programs\kbsync` and starts it. Look for a small
+rainbow keyboard icon in the tray (it may be under the **^** overflow arrow). Right-click it and
+tick **Start with Windows** if you want it to launch at sign-in.
+
+On its first run kbsync saves your keyboard's current lighting effect to
+`profile-backup.bin` next to the exe, and puts it back whenever you pause or quit.
+
+**Updating:** quit kbsync from its tray menu, `git pull`, `cargo build --release`, run
+`install.ps1` again.
+
+**Uninstalling:** right-click the tray icon, untick *Start with Windows*, choose *Quit* (this
+restores your lighting effect), then delete `%LOCALAPPDATA%\Programs\kbsync`.
 
 ## Use
 
-- Build: `cargo build --release` (GNU or MSVC toolchain), then run `install.ps1`.
-  It installs to `%LOCALAPPDATA%\Programs\kbsync` and starts the app.
 - Tray icon: rainbow keyboard = syncing, grey = paused / waiting for the cable.
   Right-click: Pause/Resume, Brightness, Start with Windows, Quit. Double-click: pause.
-- Settings: `kbsync.ini` next to the exe — `fps`, `monitor`, `sat`, `gamma`, `smooth`, `bright`.
-  `--key value` on the command line overrides them for one run.
+- Settings: `kbsync.ini` next to the exe (created when you change brightness), keys `fps`,
+  `monitor`, `sat`, `gamma`, `smooth`, `bright`. `--key value` on the command line overrides
+  them for one run, e.g. `kbsync.exe --monitor 1 --sat 1.8`.
 - Quit, pause, logoff and shutdown all hand the keyboard its own lighting effect back.
 
-Currently **USB cable only** (Bluetooth can't be configured at all; 2.4 GHz dongle: planned).
-
 ## How it works
+
+The heavy part (millions of pixels) runs on the GPU; the CPU only ever touches a few thousand.
+About 30 times a second:
+
+| step | where | what |
+|---|---|---|
+| 1. capture | Windows | hands over the newest screen frame — only if something changed |
+| 2. shrink | GPU | averages the frame down to ~60x33 px; only those ~8 KB are read back |
+| 3. map | CPU | splits that into the keyboard's 16x6 key grid and averages each cell |
+| 4. touch up | CPU | saturation boost, gamma, smoothing between frames, brightness |
+| 5. send | USB | one message with 126 key colours; re-sent every 100 ms on a still screen, because the keyboard forgets live colours after ~1 s |
+
+```
+src/
+├── main.rs      tray icon, menu, Start with Windows, shutdown handling
+├── sync.rs      the engine thread: pacing, colour touch-ups, keep-alive, reconnect, restore
+├── capture.rs   steps 1–3 (DXGI Desktop Duplication + GPU mip downscale)
+└── kb.rs        step 5 and the keyboard protocol (find, read/write config, live frames)
+```
+
+In more detail:
 
 ```
  GPU                                    CPU                              keyboard
